@@ -1,5 +1,6 @@
 """YouTube download functionality using yt-dlp."""
 
+import tempfile
 from pathlib import Path
 from typing import Dict, List, Optional
 import yt_dlp
@@ -10,8 +11,9 @@ class YouTubeDownloader:
 
     def __init__(self, output_dir: Path, video_mode: bool = False):
         self.output_dir = Path(output_dir)
-        self.temp_dir = self.output_dir / '.youtube_snoop_temp'
-        self.temp_dir.mkdir(exist_ok=True)
+        # A unique temp folder per run, so that runs in the same folder at the
+        # same time don't delete each other's files when one of them cleans up
+        self.temp_dir = Path(tempfile.mkdtemp(prefix='.youtube_snoop_temp_', dir=self.output_dir))
         self.video_mode = video_mode
         self.file_ext = 'mp4' if video_mode else 'flac'
 
