@@ -63,20 +63,14 @@ It downloads as `flac` files per default but with the `--video` flag it will dow
 
 ---
 
-## 403 Forbidden Errors
+## Download Errors
 
-Youtube constantly changes their API. The solution is likely to upgrade the `yt-dlp` dependency that this package uses under the hood.
-
-Run:
+Youtube constantly changes their site, which breaks `yt-dlp`, the dependency that downloads the videos. When that happens, YoutubeSnoop shows the upgrade command for how it was installed and offers to run it. To upgrade by hand:
 
 ```bash
-$ pip install --upgrade youtubesnoop
-```
-
-Or:
-
-```bash
-$ pipx upgrade yt-dlp
+$ pipx runpip youtubesnoop install --upgrade "yt-dlp[default]"   # pipx
+$ uv tool upgrade youtubesnoop                                    # uv tool
+$ pip install --upgrade "yt-dlp[default]"                         # pip
 ```
 
 ---
