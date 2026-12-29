@@ -5,28 +5,46 @@ import re
 from typing import Dict, List, Optional, Tuple
 
 
+# A separator between artist, album and title. A hyphen needs spaces around it, so that
+# names such as "Jay-Z" or "Sigur-Rós" are not split; an en or em dash does not.
+SEPARATOR = r'(?:\s+-\s+|\s*[–—]\s*)'
+
+# The last part of "Artist - Song - Remastered 2011" is a version of the song, not a song
+# from the album "Song"
+VERSION_PATTERN = re.compile(
+    r'\b(?:remaster(?:ed)?|live|version|edit|mix|remix|mono|stereo|demo|acoustic|instrumental)\b',
+    re.IGNORECASE
+)
+
+
 class MetadataParser:
     """Extract artist, album, track info from video/playlist titles."""
 
-    # Common patterns for video titles
+    # Common patterns for video titles. The three-part pattern comes first: the
+    # two-part pattern would otherwise always match it.
     PATTERNS = [
+        # "Artist - Album - Track"
+        re.compile(rf'^(?P<artist>.+?){SEPARATOR}(?P<album>.+?){SEPARATOR}(?P<title>.+)$'),
         # "Artist - Song Title"
-        re.compile(r'^(?P<artist>.+?)\s*[-–—]\s*(?P<title>.+)$'),
+        re.compile(rf'^(?P<artist>.+?){SEPARATOR}(?P<title>.+)$'),
         # "01. Song Title" or "1. Song Title"
         re.compile(r'^\d+\.\s*(?P<title>.+)$'),
-        # "Artist - Album - Track"
-        re.compile(r'^(?P<artist>.+?)\s*[-–—]\s*(?P<album>.+?)\s*[-–—]\s*(?P<title>.+)$'),
     ]
 
     # Patterns for playlist titles
     PLAYLIST_PATTERNS = [
         # "Artist - Album (Year)" or "Artist - Album [Year]"
-        re.compile(r'^(?P<artist>.+?)\s*[-–—]\s*(?P<album>.+?)\s*[\(\[](?P<year>\d{4})[\)\]]'),
+        re.compile(rf'^(?P<artist>.+?){SEPARATOR}(?P<album>.+?)\s*[\(\[](?P<year>\d{{4}})[\)\]]'),
         # "Album (Year)" or "Album [Year]"
         re.compile(r'^(?P<album>.+?)\s*[\(\[](?P<year>\d{4})[\)\]]'),
         # "Artist - Album"
-        re.compile(r'^(?P<artist>.+?)\s*[-–—]\s*(?P<album>.+)$'),
+        re.compile(rf'^(?P<artist>.+?){SEPARATOR}(?P<album>.+)$'),
     ]
+
+    @staticmethod
+    def clean_artist_name(name: Optional[str]) -> str:
+        """Remove the " - Topic" that YouTube adds to the channels it makes for artists."""
+        return re.sub(r'\s+-\s+Topic$', '', (name or '').strip())
 
     @staticmethod
     def clean_title(title: str) -> str:
@@ -55,7 +73,10 @@ class MetadataParser:
         for suffix in suffixes:
             title = re.sub(suffix, '', title, flags=re.IGNORECASE)
 
-        return title.strip()
+        title = title.strip()
+        # A full stop after a closing quote: “Vaklbarn”. becomes “Vaklbarn”
+        title = re.sub(r'([”"’\'»])\.$', r'\1', title)
+        return title
 
     @staticmethod
     def parse_video_title(title: str) -> Dict[str, str]:
@@ -71,8 +92,13 @@ class MetadataParser:
 
         for pattern in MetadataParser.PATTERNS:
             match = pattern.match(title)
-            if match:
-                return match.groupdict()
+            if not match:
+                continue
+            parsed = match.groupdict()
+            if 'album' in parsed and VERSION_PATTERN.search(parsed['title']):
+                # "Artist - Song - Live": keep the version as part of the title
+                return {'artist': parsed['artist'], 'title': f"{parsed['album']} - {parsed['title']}"}
+            return parsed
 
         # If no pattern matches, return title as-is
         return {'title': title}

@@ -396,8 +396,15 @@ class MetadataManager:
                 click.echo("✅ Metadata corrected from MusicBrainz")
                 return unchanged
 
-        except Exception as e:
-            click.echo(f"⚠️  Error searching MusicBrainz: {e}")
+        except musicbrainzngs.WebServiceError as error:
+            # musicbrainzngs already waits and retries when MusicBrainz is busy (503),
+            # so an error here means it kept failing
+            click.echo(f"⚠️  MusicBrainz could not be reached or kept refusing the request: {error}")
+            click.echo("   No correction was made. The tags from YouTube are kept.")
+            return unchanged
+        except Exception as error:
+            click.echo(f"⚠️  Error while searching MusicBrainz: {error}")
+            click.echo("   No correction was made. The tags from YouTube are kept.")
             return unchanged
 
         # Outside the try block: an error while tagging or renaming must not be

@@ -76,6 +76,11 @@ def main(url, video):
     click.echo("✅ Download complete!")
 
 
+def uploader_name(info, parser):
+    """The channel that uploaded a video, without the " - Topic" of an artist channel."""
+    return parser.clean_artist_name(info.get('uploader') or info.get('channel') or '')
+
+
 def process_single_video(info, downloader, metadata_mgr, parser, coverart_mgr, output_dir):
     """Process a single video download."""
     if downloader.video_mode:
@@ -88,7 +93,7 @@ def process_single_video_as_video(info, downloader, metadata_mgr, parser, output
     video_title = info.get('title', 'Unknown')
     parsed = parser.parse_video_title(video_title)
     suggestions = {
-        'artist': parsed.get('artist', info.get('uploader', '')),
+        'artist': parsed.get('artist') or uploader_name(info, parser),
         'title': parsed.get('title', video_title),
         'year': parser.extract_year_from_date(info.get('upload_date', '')) or '',
     }
@@ -146,7 +151,7 @@ def process_single_video_as_album(info, downloader, metadata_mgr, parser, covera
     """
     video_title = info.get('title', 'Unknown')
     parsed = parser.parse_video_title(video_title)
-    artist_suggestion = parsed.get('artist', info.get('uploader', ''))
+    artist_suggestion = parsed.get('artist') or uploader_name(info, parser)
     title_suggestion = parsed.get('title', video_title)
     year_suggestion, year_note = parser.suggest_year(
         [video_title], [info.get('description')], info.get('upload_date')
@@ -283,7 +288,7 @@ def process_playlist(info, downloader, metadata_mgr, parser, coverart_mgr, outpu
 
     # Prepare album-level suggestions
     suggestions = {
-        'artist': parsed_playlist.get('artist', first_video.get('uploader', '')),
+        'artist': parsed_playlist.get('artist') or uploader_name(first_video, parser),
         'album': parsed_playlist.get('album', playlist_title),
     }
     suggestions['year'], suggestions['year_note'] = suggest_playlist_year(info, first_video, downloader, parser)
