@@ -68,7 +68,7 @@ It downloads as `flac` files per default but with the `--video` flag it will dow
 Youtube constantly changes their site, which breaks `yt-dlp`, the dependency that downloads the videos. When that happens, YoutubeSnoop shows the upgrade command for how it was installed and offers to run it. To upgrade by hand:
 
 ```bash
-$ pipx runpip youtubesnoop install --upgrade "yt-dlp[default]"   # pipx
+$ pipx runpip youtubesnoop install --upgrade "yt-dlp[default]"    # pipx
 $ uv tool upgrade youtubesnoop                                    # uv tool
 $ pip install --upgrade "yt-dlp[default]"                         # pip
 ```

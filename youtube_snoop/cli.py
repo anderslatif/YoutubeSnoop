@@ -35,7 +35,6 @@ def main(url, video):
         is_playlist = downloader.is_playlist(info)
 
         if is_playlist:
-            click.echo(f"📀 Detected playlist: {info.get('title', 'Unknown')}")
             download_path = process_playlist(info, downloader, metadata_mgr, parser, coverart_mgr, current_dir)
         else:
             click.echo(f"🎵 Detected single video: {info.get('title', 'Unknown')}")

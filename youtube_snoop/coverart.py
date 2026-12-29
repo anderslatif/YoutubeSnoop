@@ -5,6 +5,7 @@ folder, the front cover of the MusicBrainz release the user selected, or the You
 thumbnail cropped to a centred square.
 """
 import io
+import os
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 import musicbrainzngs
@@ -149,7 +150,15 @@ class CoverArtManager:
     def draw_in_terminal(cover_path: Path):
         """Show the cover in the terminal. Any error is ignored, the cover is already saved."""
         try:
+            import term_image
             from term_image.image import from_file
+            # term-image asks the terminal which image protocols it supports with escape
+            # sequences. A terminal that does not understand the Kitty graphics query
+            # prints it as text ("Ga=q,t=d,...") and the image is pushed out of line.
+            # Without queries iTerm2, WezTerm and Konsole are still recognised by their
+            # environment variables; only Kitty needs the query.
+            if not os.environ.get('KITTY_WINDOW_ID'):
+                term_image.disable_queries()
             from_file(str(cover_path)).draw()
         except Exception:
             pass
