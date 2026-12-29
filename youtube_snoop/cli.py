@@ -148,7 +148,9 @@ def process_single_video_as_album(info, downloader, metadata_mgr, parser, covera
     parsed = parser.parse_video_title(video_title)
     artist_suggestion = parsed.get('artist', info.get('uploader', ''))
     title_suggestion = parsed.get('title', video_title)
-    year_suggestion = parser.extract_year_from_date(info.get('upload_date', '')) or ''
+    year_suggestion, year_note = parser.suggest_year(
+        [video_title], [info.get('description')], info.get('upload_date')
+    )
 
     tracks = find_tracks_in_video(info, metadata_mgr)
 
@@ -157,11 +159,12 @@ def process_single_video_as_album(info, downloader, metadata_mgr, parser, covera
             'artist': artist_suggestion,
             'album': parsed.get('album') or title_suggestion,
             'year': year_suggestion,
+            'year_note': year_note,
         }
         click.echo("\n📝 Detected album metadata:")
         click.echo(f"  Artist: {suggestions['artist']}")
         click.echo(f"  Album: {suggestions['album']}")
-        click.echo(f"  Year: {suggestions['year']}")
+        click.echo(f"  Year: {format_year(suggestions)}")
         click.echo()
         album_metadata = metadata_mgr.prompt_album_info(suggestions)
         track_titles = [track.title for track in tracks]
@@ -171,12 +174,13 @@ def process_single_video_as_album(info, downloader, metadata_mgr, parser, covera
             'title': title_suggestion,
             'album': parsed.get('album') or title_suggestion,
             'year': year_suggestion,
+            'year_note': year_note,
         }
         click.echo("\n📝 Detected metadata:")
         click.echo(f"  Artist: {suggestions['artist']}")
         click.echo(f"  Title: {suggestions['title']}")
         click.echo(f"  Album: {suggestions['album']}")
-        click.echo(f"  Year: {suggestions['year']}")
+        click.echo(f"  Year: {format_year(suggestions)}")
         click.echo()
         album_metadata = metadata_mgr.prompt_single_video_info(suggestions)
         track_titles = [album_metadata['title']]
@@ -229,6 +233,41 @@ def process_single_video_as_album(info, downloader, metadata_mgr, parser, covera
     return album_dir
 
 
+def format_year(suggestions):
+    """Show the suggested year with its note, such as "2021 (upload year, check it)"."""
+    if suggestions.get('year_note'):
+        return f"{suggestions['year']} ({suggestions['year_note']})"
+    return suggestions['year']
+
+
+def suggest_playlist_year(info, first_video, downloader, parser):
+    """Suggest a playlist's release year from its title and descriptions.
+
+    A playlist listing does not include the videos' descriptions, but the first
+    video's description often has the release date ("Released on: 1980-03-01" in
+    YouTube's auto-generated "Topic" uploads). It is only fetched when the playlist
+    itself gives no release year, since it costs one more request.
+    """
+    titles = [info.get('title')]
+    year, note = parser.suggest_year(titles, [info.get('description')], None)
+    if year and note is None:
+        return year, note
+
+    # The full information of the first video also has its upload date, which a
+    # playlist listing usually leaves out
+    first_video_info = first_video
+    if first_video.get('url'):
+        try:
+            first_video_info = downloader.get_info(first_video['url'])
+        except Exception:
+            pass
+    return parser.suggest_year(
+        titles,
+        [info.get('description'), first_video_info.get('description')],
+        first_video_info.get('upload_date')
+    )
+
+
 def process_playlist(info, downloader, metadata_mgr, parser, coverart_mgr, output_dir):
     """Process a playlist download."""
     playlist_title = info.get('title', 'Unknown Playlist')
@@ -246,14 +285,14 @@ def process_playlist(info, downloader, metadata_mgr, parser, coverart_mgr, outpu
     suggestions = {
         'artist': parsed_playlist.get('artist', first_video.get('uploader', '')),
         'album': parsed_playlist.get('album', playlist_title),
-        'year': parsed_playlist.get('year', parser.extract_year_from_date(first_video.get('upload_date', '')) or ''),
     }
+    suggestions['year'], suggestions['year_note'] = suggest_playlist_year(info, first_video, downloader, parser)
 
     # Show detected info and confirm
     click.echo("\n📝 Detected album metadata:")
     click.echo(f"  Artist: {suggestions['artist']}")
     click.echo(f"  Album: {suggestions['album']}")
-    click.echo(f"  Year: {suggestions['year']}")
+    click.echo(f"  Year: {format_year(suggestions)}")
     click.echo(f"  Tracks: {len(entries)}")
     click.echo()
 

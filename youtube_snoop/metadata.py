@@ -113,6 +113,12 @@ def format_length(seconds: Optional[float]) -> str:
     return f"{minutes}:{remaining_seconds:02d}"
 
 
+def year_question(suggestions: Dict[str, str]) -> str:
+    """The year prompt, marked when the suggested year should be checked."""
+    note = suggestions.get('year_note')
+    return f"Year ({note}):" if note else "Year:"
+
+
 class MetadataManager:
     """Handles metadata prompting and file tagging."""
 
@@ -152,7 +158,7 @@ class MetadataManager:
         ).ask()
 
         year = questionary.text(
-            "Year:",
+            year_question(suggestions),
             default=suggestions.get('year', '')
         ).ask()
 
@@ -194,7 +200,7 @@ class MetadataManager:
             ).ask()
 
         year = questionary.text(
-            "Year:",
+            year_question(suggestions),
             default=suggestions.get('year', '')
         ).ask()
 

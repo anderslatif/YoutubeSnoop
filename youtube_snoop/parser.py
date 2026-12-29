@@ -1,7 +1,8 @@
 """Parsing utilities for extracting metadata from titles and descriptions."""
 
+import datetime
 import re
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 
 class MetadataParser:
@@ -93,6 +94,58 @@ class MetadataParser:
 
         # If no pattern matches, assume title is album name
         return {'album': title}
+
+    # "Released on: 1980-03-01" (YouTube's auto-generated "Topic" uploads), "Release date: 1980"
+    RELEASE_DATE_PATTERN = re.compile(
+        r'\brelease(?:d| date)?(?:\s+on)?\s*[:\-]?\s*(?P<year>(?:19|20)\d{2})(?!\d)',
+        re.IGNORECASE
+    )
+    # A year in brackets in a title: "Album (1980)" or "Album [1980]"
+    TITLE_YEAR_PATTERN = re.compile(r'[\(\[](?P<year>(?:19|20)\d{2})[\)\]]')
+    ANY_YEAR_PATTERN = re.compile(r'(?<!\d)(?P<year>(?:19|20)\d{2})(?!\d)')
+
+    @staticmethod
+    def suggest_year(
+        titles: List[Optional[str]],
+        descriptions: List[Optional[str]],
+        upload_date: Optional[str]
+    ) -> Tuple[str, Optional[str]]:
+        """Suggest a release year and say how sure the suggestion is.
+
+        In order: a year in brackets in a title, a release date in a description, any
+        year in a description, the upload year. The upload year of an old release
+        uploaded recently is decades too late, so it is only the last resort.
+
+        Args:
+            titles: Playlist or video titles to look in
+            descriptions: Playlist or video descriptions to look in
+            upload_date: Upload date in YYYYMMDD format
+
+        Returns:
+            The year, or '' if none was found, and a note for the prompt when the
+            year should be checked (None when it came from a title or release date)
+        """
+        current_year = datetime.date.today().year
+
+        def plausible(year: str) -> bool:
+            return int(year) <= current_year
+
+        for title in titles:
+            for match in MetadataParser.TITLE_YEAR_PATTERN.finditer(title or ''):
+                if plausible(match.group('year')):
+                    return match.group('year'), None
+        for description in descriptions:
+            for match in MetadataParser.RELEASE_DATE_PATTERN.finditer(description or ''):
+                if plausible(match.group('year')):
+                    return match.group('year'), None
+        for description in descriptions:
+            for match in MetadataParser.ANY_YEAR_PATTERN.finditer(description or ''):
+                if plausible(match.group('year')):
+                    return match.group('year'), "found in the description, check it"
+        upload_year = MetadataParser.extract_year_from_date(upload_date or '')
+        if upload_year:
+            return upload_year, "upload year, check it"
+        return '', None
 
     @staticmethod
     def extract_year_from_date(date_str: str) -> Optional[str]:
