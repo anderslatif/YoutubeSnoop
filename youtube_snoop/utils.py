@@ -1,7 +1,7 @@
 """Utility functions for file organization and path management."""
 
 from pathlib import Path
-from typing import Dict
+from typing import Dict, Optional
 import shutil
 import musicbrainzngs
 from youtube_snoop import __version__
@@ -56,19 +56,29 @@ def create_album_path(base_dir: Path, artist: str, year: str, album: str) -> Pat
     return album_dir
 
 
-def create_track_filename(track_number: int, title: str, extension: str = 'flac') -> str:
+def create_track_filename(
+    track_number: int,
+    title: str,
+    extension: str = 'flac',
+    disc_number: Optional[int] = None
+) -> str:
     """Create filename: {tracknumber}. {title}.{extension}
+
+    With a disc number: {discnumber}-{tracknumber}. {title}.{extension}, so that
+    tracks of different discs with the same number do not get the same name.
 
     Args:
         track_number: Track number (will be zero-padded to 2 digits)
         title: Track title
         extension: File extension (default: flac)
+        disc_number: Disc number, only for albums with more than one disc
 
     Returns:
         Filename string
     """
     title_safe = sanitize_filename(title)
-    return f"{track_number:02d}. {title_safe}.{extension}"
+    disc_prefix = f"{disc_number}-" if disc_number is not None else ""
+    return f"{disc_prefix}{track_number:02d}. {title_safe}.{extension}"
 
 
 def move_and_rename(src: Path, dest_dir: Path, new_filename: str) -> Path:
