@@ -3,6 +3,16 @@
 from pathlib import Path
 from typing import Dict
 import shutil
+import musicbrainzngs
+from youtube_snoop import __version__
+
+MUSICBRAINZ_APPLICATION_NAME = "YoutubeSnoop"
+MUSICBRAINZ_CONTACT_URL = "https://github.com/anderslatif/YoutubeSnoop"
+
+
+def configure_musicbrainz():
+    """Set the user agent that MusicBrainz and the Cover Art Archive require of every client."""
+    musicbrainzngs.set_useragent(MUSICBRAINZ_APPLICATION_NAME, __version__, MUSICBRAINZ_CONTACT_URL)
 
 
 def sanitize_filename(filename: str) -> str:

@@ -7,6 +7,7 @@ from questionary import Style
 from mutagen.flac import FLAC
 import musicbrainzngs
 import click
+from youtube_snoop.utils import configure_musicbrainz
 
 
 class MetadataManager:
@@ -14,12 +15,7 @@ class MetadataManager:
 
     def __init__(self, interactive: bool = True):
         self.interactive = interactive
-        # Set up MusicBrainz client
-        musicbrainzngs.set_useragent(
-            "YoutubeSnoop",
-            "0.1",
-            "https://github.com/anderslatif/YoutubeSnoop"
-        )
+        configure_musicbrainz()
         # Bright style for important selections
         self.selection_style = Style([
             ('qmark', 'fg:#ff00ff bold'),       # Bright magenta question mark
@@ -143,22 +139,23 @@ class MetadataManager:
 
         audio.save()
 
-    def correct_metadata_interactive(self, path: Path) -> bool:
+    def correct_metadata_interactive(self, path: Path) -> Optional[str]:
         """Search MusicBrainz and correct metadata for files in place.
 
         Args:
             path: Path to file or directory containing FLAC files
 
         Returns:
-            True if metadata was corrected, False otherwise
+            The MusicBrainz ID of the release the user selected and applied,
+            or None when no release was applied
         """
         if not self.interactive:
-            return False
+            return None
 
         # Get list of FLAC files
         if path.is_file():
             if path.suffix.lower() != '.flac':
-                return False
+                return None
             flac_files = [path]
             # For single file, extract metadata
             audio = FLAC(path)
@@ -168,7 +165,7 @@ class MetadataManager:
         else:
             flac_files = sorted(path.glob('*.flac'))
             if not flac_files:
-                return False
+                return None
             # For album, get metadata from first file
             audio = FLAC(flac_files[0])
             artist = audio.get('artist', [''])[0]
@@ -177,7 +174,7 @@ class MetadataManager:
 
         if not artist or (not album and not title):
             click.echo("⚠️  No existing metadata found to search with")
-            return False
+            return None
 
         # Search MusicBrainz
         click.echo(f"\n🔍 Searching MusicBrainz for: {artist} - {album or title}")
@@ -193,7 +190,7 @@ class MetadataManager:
 
                 if not results.get('release-list'):
                     click.echo("❌ No matches found on MusicBrainz")
-                    return False
+                    return None
 
                 # Present options to user
                 choices = []
@@ -215,7 +212,7 @@ class MetadataManager:
 
                 if not selected or selected.startswith("Skip"):
                     click.echo("⏭️  Skipping metadata correction")
-                    return False
+                    return None
 
                 # Get the selected release
                 selected_idx = [c[0] for c in choices].index(selected)
@@ -231,7 +228,7 @@ class MetadataManager:
                 # Apply metadata to album
                 self._apply_release_metadata(flac_files, release_details)
                 click.echo("✅ Metadata corrected from MusicBrainz")
-                return True
+                return release_id
 
             else:
                 # Search for single recording
@@ -243,7 +240,7 @@ class MetadataManager:
 
                 if not results.get('recording-list'):
                     click.echo("❌ No matches found on MusicBrainz")
-                    return False
+                    return None
 
                 # Present options to user
                 choices = []
@@ -264,7 +261,7 @@ class MetadataManager:
 
                 if not selected or selected.startswith("Skip"):
                     click.echo("⏭️  Skipping metadata correction")
-                    return False
+                    return None
 
                 # Get the selected recording
                 selected_idx = [c[0] for c in choices].index(selected)
@@ -273,11 +270,11 @@ class MetadataManager:
                 # Apply metadata to single file
                 self._apply_recording_metadata(flac_files[0], recording)
                 click.echo("✅ Metadata corrected from MusicBrainz")
-                return True
+                return None
 
         except Exception as e:
             click.echo(f"⚠️  Error searching MusicBrainz: {e}")
-            return False
+            return None
 
     def _apply_release_metadata(self, flac_files: List[Path], release: Dict):
         """Apply release metadata to FLAC files."""

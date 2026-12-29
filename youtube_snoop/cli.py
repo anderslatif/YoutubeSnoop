@@ -214,20 +214,19 @@ def process_playlist(info, downloader, metadata_mgr, parser, coverart_mgr, outpu
         if not downloader.video_mode:
             audio_files.append(final_path)
 
-    # Offer MusicBrainz metadata correction (audio only)
+    # Offer MusicBrainz metadata correction and give the album a cover (audio only)
     if not downloader.video_mode and audio_files:
         click.echo()
-        metadata_corrected = metadata_mgr.correct_metadata_interactive(album_dir)
+        release_id = metadata_mgr.correct_metadata_interactive(album_dir)
 
-        # Only search and embed cover art if metadata was corrected
-        if metadata_corrected:
-            click.echo()
-            coverart_mgr.process_album_cover(
-                album_dir,
-                album_metadata['artist'],
-                album_metadata['album'],
-                audio_files
-            )
+        # Look for a cover even when the release is not on MusicBrainz or was skipped
+        click.echo()
+        coverart_mgr.process_album_cover(
+            album_dir,
+            audio_files,
+            release_id=release_id,
+            thumbnail_urls=coverart_mgr.youtube_thumbnail_urls(info, first_video)
+        )
 
     return album_dir
 

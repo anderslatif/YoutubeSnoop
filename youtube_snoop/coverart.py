@@ -1,100 +1,158 @@
-"""Cover art search and download functionality using MusicBrainz."""
-from term_image.image import from_url
-import musicbrainzngs
+"""Cover art lookup, download and embedding.
+
+A cover is taken from, in this order: a Cover.jpg or Cover.png already in the album
+folder, the front cover of the MusicBrainz release the user selected, or the YouTube
+thumbnail cropped to a centred square.
+"""
+import io
 from pathlib import Path
-from typing import Optional, Dict
+from typing import Dict, List, Optional, Tuple
+import musicbrainzngs
 import requests
 from mutagen.flac import FLAC, Picture
 import filetype
+from PIL import Image
+from youtube_snoop.utils import configure_musicbrainz
+
+# A Cover Art Archive image smaller than this on its shortest side is replaced by the
+# YouTube thumbnail when the thumbnail is larger
+MINIMUM_COVER_SIDE = 500
+
+# The Cover Art Archive thumbnail sizes to try before the original image, so that a
+# scan of several thousand pixels is not embedded in every track
+COVER_ART_ARCHIVE_PREFERRED_SIZES = ['1200', 'large']
 
 
 class CoverArtManager:
-    """Handles cover art search, download, and embedding."""
+    """Handles cover art search, download and embedding."""
 
     def __init__(self):
-        # Set up MusicBrainz client
-        musicbrainzngs.set_useragent(
-            "YoutubeSnoop",
-            "0.1",
-            "https://github.com/yourusername/YoutubeSnoop"
-        )
+        configure_musicbrainz()
 
-    def search_cover_art(self, artist: str, album: str) -> Optional[str]:
-        """Search for album cover art using MusicBrainz.
+    def release_front_cover_url(self, release_id: str) -> Optional[str]:
+        """Find the URL of the front cover of a MusicBrainz release.
+
+        Only an image marked as front is used, never a back cover or booklet page.
 
         Args:
-            artist: Artist name
-            album: Album name
+            release_id: MusicBrainz release ID
 
         Returns:
-            URL to cover art image, or None if not found
+            URL to the front cover image, or None if the release has none
         """
         try:
-            # Search for releases matching artist and album
-            result = musicbrainzngs.search_releases(
-                artist=artist,
-                release=album,
-                limit=5
-            )
-
-            if not result.get('release-list'):
-                return None
-
-            # Try each result until we find one with cover art
-            for release in result['release-list']:
-                release_id = release['id']
-                try:
-                    # Try to get cover art from Cover Art Archive
-                    artwork = musicbrainzngs.get_image_list(release_id)
-                    if artwork.get('images'):
-                        # Get the front cover, or first image if no front specified
-                        for image in artwork['images']:
-                            if image.get('front'):
-                                return image['image']
-                        # If no front image, return first image
-                        return artwork['images'][0]['image']
-                except musicbrainzngs.musicbrainz.ResponseError:
-                    # No cover art for this release, try next one
-                    continue
-
+            artwork = musicbrainzngs.get_image_list(release_id)
+        except musicbrainzngs.WebServiceError:
+            # The Cover Art Archive answers 404 when a release has no images
             return None
 
-        except Exception as e:
-            print(f"Error searching for cover art: {e}")
-            return None
+        for image in artwork.get('images', []):
+            if not image.get('front'):
+                continue
+            thumbnails = image.get('thumbnails', {})
+            for size in COVER_ART_ARCHIVE_PREFERRED_SIZES:
+                if thumbnails.get(size):
+                    return thumbnails[size]
+            return image.get('image')
 
-    def download_cover_art(self, url: str, output_path: Path) -> bool:
-        """Download cover art image to file.
+        return None
+
+    @staticmethod
+    def youtube_thumbnail_urls(*infos: Dict) -> List[str]:
+        """List the YouTube thumbnails of videos or playlists, the largest square first.
+
+        A playlist listing from yt-dlp only gives small thumbnails of each video, so the
+        standard large thumbnails of a video (maxresdefault 1280 × 720 and sddefault
+        640 × 480) are added as well. Not every video has them; try the URLs in order.
 
         Args:
-            url: URL to image
-            output_path: Path to save image
+            infos: yt-dlp info dictionaries of videos, playlists or playlist entries
 
         Returns:
-            True if successful, False otherwise
+            Thumbnail URLs ordered by the side of the square cropped from them
+        """
+        candidates: List[Tuple[int, str]] = []
+        for info in infos:
+            if not info:
+                continue
+            for thumbnail in info.get('thumbnails') or []:
+                if thumbnail.get('url'):
+                    side = min(thumbnail.get('width') or 0, thumbnail.get('height') or 0)
+                    candidates.append((side, thumbnail['url']))
+            if info.get('thumbnail'):
+                candidates.append((0, info['thumbnail']))
+            if info.get('ie_key', info.get('extractor_key')) == 'Youtube' and info.get('id'):
+                video_id = info['id']
+                candidates.append((720, f"https://i.ytimg.com/vi/{video_id}/maxresdefault.jpg"))
+                candidates.append((480, f"https://i.ytimg.com/vi/{video_id}/sddefault.jpg"))
+
+        # sorted is stable, so URLs of the same size keep the order they were listed in
+        urls: List[str] = []
+        for _, url in sorted(candidates, key=lambda candidate: -candidate[0]):
+            if url not in urls:
+                urls.append(url)
+        return urls
+
+    @staticmethod
+    def download_image(url: str, quiet: bool = False) -> Optional[Tuple[bytes, Image.Image]]:
+        """Download an image.
+
+        Args:
+            url: URL of the image
+            quiet: Do not print an error if the download fails
+
+        Returns:
+            The image file's bytes and the opened image, or None if it failed
         """
         try:
             response = requests.get(url, timeout=30)
             response.raise_for_status()
+            image = Image.open(io.BytesIO(response.content))
+            image.load()
+            return response.content, image
+        except Exception as error:
+            if not quiet:
+                print(f"Error downloading image {url}: {error}")
+            return None
 
-            image = from_url(url)
-            image.draw()
+    @staticmethod
+    def crop_to_centred_square(image: Image.Image) -> Image.Image:
+        """Crop an image to the largest square in its centre.
 
-            # Write image data
-            output_path.write_bytes(response.content)
+        A YouTube thumbnail is usually 16:9 with the square album cover in the middle.
+        """
+        width, height = image.size
+        side = min(width, height)
+        left = (width - side) // 2
+        top = (height - side) // 2
+        return image.crop((left, top, left + side, top + side))
 
-            # Detect image type and rename if needed
-            kind = filetype.guess(output_path)
-            if kind:
-                correct_path = output_path.parent / f"Cover.{kind.extension}"
-                if correct_path != output_path:
-                    output_path.rename(correct_path)
+    @staticmethod
+    def save_image_bytes(image_bytes: bytes, album_folder: Path) -> Path:
+        """Save a downloaded image unchanged as Cover.<extension>."""
+        kind = filetype.guess(image_bytes)
+        if kind and kind.extension in ('jpg', 'png'):
+            cover_path = album_folder / f"Cover.{kind.extension}"
+            cover_path.write_bytes(image_bytes)
+            return cover_path
+        # Another format (WebP, for example): convert it so every player can show it
+        return CoverArtManager.save_image_as_jpeg(Image.open(io.BytesIO(image_bytes)), album_folder)
 
-            return True
+    @staticmethod
+    def save_image_as_jpeg(image: Image.Image, album_folder: Path) -> Path:
+        """Save an image as Cover.jpg."""
+        cover_path = album_folder / "Cover.jpg"
+        image.convert('RGB').save(cover_path, 'JPEG', quality=95)
+        return cover_path
 
-        except Exception as e:
-            print(f"Error downloading cover art: {e}")
-            return False
+    @staticmethod
+    def draw_in_terminal(cover_path: Path):
+        """Show the cover in the terminal. Any error is ignored, the cover is already saved."""
+        try:
+            from term_image.image import from_file
+            from_file(str(cover_path)).draw()
+        except Exception:
+            pass
 
     def find_cover_in_folder(self, folder: Path) -> Optional[Path]:
         """Look for Cover.jpg or Cover.png in folder.
@@ -105,10 +163,54 @@ class CoverArtManager:
         Returns:
             Path to cover image if found, None otherwise
         """
-        for ext in ['jpg', 'jpeg', 'png']:
-            cover_path = folder / f"Cover.{ext}"
+        for extension in ['jpg', 'jpeg', 'png']:
+            cover_path = folder / f"Cover.{extension}"
             if cover_path.exists():
                 return cover_path
+        return None
+
+    def fetch_cover(
+        self,
+        album_folder: Path,
+        release_id: Optional[str],
+        thumbnail_urls: List[str]
+    ) -> Optional[Path]:
+        """Download the best available cover into the album folder.
+
+        Args:
+            album_folder: Folder to save Cover.jpg or Cover.png in
+            release_id: MusicBrainz release the user selected, if any
+            thumbnail_urls: YouTube thumbnail URLs, the preferred first
+
+        Returns:
+            Path to the saved cover, or None if no cover was found
+        """
+        release_cover: Optional[Tuple[bytes, Image.Image]] = None
+        if release_id:
+            print("Looking for the front cover of the selected MusicBrainz release...")
+            cover_url = self.release_front_cover_url(release_id)
+            if cover_url:
+                release_cover = self.download_image(cover_url)
+            else:
+                print("The release has no front cover in the Cover Art Archive")
+
+        if release_cover and min(release_cover[1].size) >= MINIMUM_COVER_SIDE:
+            return self.save_image_bytes(release_cover[0], album_folder)
+
+        thumbnail: Optional[Image.Image] = None
+        if thumbnail_urls:
+            print("Downloading the YouTube thumbnail...")
+        for thumbnail_url in thumbnail_urls:
+            downloaded_thumbnail = self.download_image(thumbnail_url, quiet=True)
+            if downloaded_thumbnail:
+                thumbnail = self.crop_to_centred_square(downloaded_thumbnail[1])
+                break
+
+        if release_cover and (not thumbnail or min(release_cover[1].size) >= min(thumbnail.size)):
+            return self.save_image_bytes(release_cover[0], album_folder)
+        if thumbnail:
+            print("Using the YouTube thumbnail, cropped to a square, as cover")
+            return self.save_image_as_jpeg(thumbnail, album_folder)
         return None
 
     def embed_cover_art(self, audio_file: Path, cover_image: Path) -> bool:
@@ -123,80 +225,64 @@ class CoverArtManager:
         """
         try:
             audio = FLAC(audio_file)
-
-            # Read image data
             image_data = cover_image.read_bytes()
 
-            # Detect MIME type
             kind = filetype.guess(cover_image)
-            if kind:
-                mime = kind.mime
-            else:
-                mime = 'image/jpeg'  # Default fallback
+            mime = kind.mime if kind else 'image/jpeg'
 
-            # Create Picture object
+            with Image.open(cover_image) as image:
+                width, height = image.size
+
             picture = Picture()
             picture.type = 3  # Cover (front)
             picture.mime = mime
             picture.desc = 'Cover'
+            picture.width = width
+            picture.height = height
+            picture.depth = 24
             picture.data = image_data
 
-            # Add to FLAC file
             audio.clear_pictures()
             audio.add_picture(picture)
             audio.save()
 
             return True
 
-        except Exception as e:
-            print(f"Error embedding cover art: {e}")
+        except Exception as error:
+            print(f"Error embedding cover art: {error}")
             return False
 
     def process_album_cover(
         self,
         album_folder: Path,
-        artist: str,
-        album: str,
-        audio_files: list[Path]
+        audio_files: List[Path],
+        release_id: Optional[str] = None,
+        thumbnail_urls: Optional[List[str]] = None
     ) -> bool:
-        """Search, download, and embed cover art for an album.
+        """Find, save and embed a cover for an album.
 
         Args:
             album_folder: Folder containing the album
-            artist: Artist name
-            album: Album name
             audio_files: List of audio files to embed cover into
+            release_id: MusicBrainz release the user selected, if any
+            thumbnail_urls: YouTube thumbnail URLs to fall back on, the preferred first
 
         Returns:
-            True if cover art was processed successfully
+            True if a cover was embedded
         """
-        # First check if cover already exists in folder
         cover_path = self.find_cover_in_folder(album_folder)
-
-        # If not found, search and download
-        if not cover_path:
-            print(f"Searching for cover art for '{album}' by {artist}...")
-            cover_url = self.search_cover_art(artist, album)
-
-            if cover_url:
-                print(f"Found cover art, downloading...")
-                temp_cover = album_folder / "Cover.tmp"
-                if self.download_cover_art(cover_url, temp_cover):
-                    cover_path = self.find_cover_in_folder(album_folder)
-                    print(f"✓ Cover art saved to {cover_path}")
-                else:
-                    print("✗ Failed to download cover art")
-                    return False
-            else:
+        if cover_path:
+            print(f"Using the existing cover {cover_path}")
+        else:
+            cover_path = self.fetch_cover(album_folder, release_id, thumbnail_urls or [])
+            if not cover_path:
                 print("✗ No cover art found")
                 return False
+            print(f"✓ Cover art saved to {cover_path}")
+            self.draw_in_terminal(cover_path)
 
-        # Embed cover art into all audio files
-        if cover_path:
-            print(f"Embedding cover art into {len(audio_files)} file(s)...")
-            for audio_file in audio_files:
-                self.embed_cover_art(audio_file, cover_path)
-            print("✓ Cover art embedded")
-            return True
-
-        return False
+        print(f"Embedding cover art into {len(audio_files)} file(s)...")
+        for audio_file in audio_files:
+            self.embed_cover_art(audio_file, cover_path)
+        print("✓ Cover art embedded")
+        return True
