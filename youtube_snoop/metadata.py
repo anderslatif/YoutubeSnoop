@@ -47,6 +47,26 @@ def release_tracks(release: Dict) -> List[ReleaseTrack]:
     return tracks
 
 
+def release_genre(release: Dict) -> Optional[str]:
+    """Take the most voted tag of a release and its release group as the genre.
+
+    MusicBrainz tags are votes by users, so the most voted one is nearly always a genre
+    ("alternative rock") rather than a description ("melancholic").
+    """
+    votes: Dict[str, int] = {}
+    tag_lists = [release.get('tag-list', []), release.get('release-group', {}).get('tag-list', [])]
+    for tag_list in tag_lists:
+        for tag in tag_list:
+            name = tag.get('name', '').strip()
+            if name:
+                votes[name] = votes.get(name, 0) + int(tag.get('count') or 0)
+    if not votes:
+        return None
+    genre = max(votes, key=lambda name: votes[name])
+    # Capitalise each word but leave the rest alone, so "80s pop" becomes "80s Pop", not "80S Pop"
+    return ' '.join(word[:1].upper() + word[1:] for word in genre.split(' '))
+
+
 def lengths_match(file_length: float, track: ReleaseTrack) -> bool:
     """Check that a file and a release track are the same length, within the tolerance."""
     return (
@@ -142,14 +162,16 @@ class MetadataManager:
             'year': year
         }
 
-    def prompt_single_video_info(self, suggestions: Dict[str, str]) -> Dict[str, str]:
+    def prompt_single_video_info(self, suggestions: Dict[str, str], ask_album: bool = True) -> Dict[str, str]:
         """Prompt user for single video metadata.
 
         Args:
             suggestions: Dictionary with suggested values
+            ask_album: Ask for the album too (audio downloads, which are tagged
+                as an album of one track)
 
         Returns:
-            Dictionary with confirmed metadata (artist, title, year)
+            Dictionary with confirmed metadata (artist, title, album, year)
         """
         if not self.interactive:
             return suggestions
@@ -164,6 +186,13 @@ class MetadataManager:
             default=suggestions.get('title', '')
         ).ask()
 
+        album = None
+        if ask_album:
+            album = questionary.text(
+                "Album name:",
+                default=suggestions.get('album', '')
+            ).ask()
+
         year = questionary.text(
             "Year:",
             default=suggestions.get('year', '')
@@ -172,8 +201,15 @@ class MetadataManager:
         return {
             'artist': artist,
             'title': title,
+            'album': album,
             'year': year
         }
+
+    def confirm(self, question: str, default: bool = True) -> bool:
+        """Ask a yes or no question. Without interaction the default is the answer."""
+        if not self.interactive:
+            return default
+        return bool(questionary.confirm(question, default=default).ask())
 
     def prompt_track_info(self, track_number: int, suggestion: str, auto_accept: bool = True) -> str:
         """Prompt user to confirm/edit track title.
@@ -205,20 +241,17 @@ class MetadataManager:
 
         Args:
             file_path: Path to FLAC file
-            metadata: Dictionary containing tags (artist, album, title, tracknumber, date)
+            metadata: Dictionary containing tags (artist, albumartist, album, title,
+                tracknumber, discnumber, date, genre). Empty values are not written.
         """
         audio = FLAC(file_path)
 
-        if 'artist' in metadata:
-            audio['artist'] = metadata['artist']
-        if 'album' in metadata:
-            audio['album'] = metadata['album']
-        if 'title' in metadata:
-            audio['title'] = metadata['title']
-        if 'tracknumber' in metadata:
-            audio['tracknumber'] = str(metadata['tracknumber'])
-        if 'date' in metadata:
-            audio['date'] = str(metadata['date'])
+        for field in ('artist', 'albumartist', 'album', 'title', 'tracknumber', 'discnumber', 'date', 'genre'):
+            value = metadata.get(field)
+            # Leave a field out instead of writing an empty tag
+            if value is None or str(value).strip() == '':
+                continue
+            audio[field] = str(value).strip()
 
         audio.save()
 
@@ -309,7 +342,9 @@ class MetadataManager:
                 release_id = release['id']
                 release_details = musicbrainzngs.get_release_by_id(
                     release_id,
-                    includes=['recordings', 'artist-credits']
+                    # tags and release-groups give the tags of the release and of its
+                    # release group, which the genre is taken from
+                    includes=['recordings', 'artist-credits', 'tags', 'release-groups']
                 )['release']
 
 
@@ -394,24 +429,22 @@ class MetadataManager:
         artist = release.get('artist-credit', [{}])[0].get('artist', {}).get('name', '')
         album = release.get('title', '')
         year = release.get('date', '')[:4]
+        genre = release_genre(release)
         disc_count = len({track.disc_number for track in tracks})
 
         new_paths: List[Optional[Path]] = []
         for index, flac_file in enumerate(flac_files):
-            audio = FLAC(flac_file)
-            if artist:
-                audio['artist'] = artist
-            if album:
-                audio['album'] = album
-            if year:
-                audio['date'] = year
-
             track = matched_tracks[index] if matched_tracks and index < len(matched_tracks) else None
-            if track:
-                audio['title'] = track.title
-                audio['tracknumber'] = str(track.track_number)
-                audio['discnumber'] = str(track.disc_number)
-            audio.save()
+            self.tag_flac(flac_file, {
+                'artist': artist,
+                'albumartist': artist,
+                'album': album,
+                'date': year,
+                'genre': genre,
+                'title': track.title if track else None,
+                'tracknumber': track.track_number if track else None,
+                'discnumber': track.disc_number if track else None,
+            })
 
             if track:
                 filename = create_track_filename(

@@ -6,9 +6,10 @@ import click
 from pathlib import Path
 from yt_dlp.utils import DownloadError
 from youtube_snoop.downloader import YouTubeDownloader
-from youtube_snoop.metadata import MetadataManager
+from youtube_snoop.metadata import MetadataManager, format_length
 from youtube_snoop.parser import MetadataParser
 from youtube_snoop.coverart import CoverArtManager
+from youtube_snoop.splitter import split_audio, tracks_from_chapters, tracks_from_description
 from youtube_snoop.utils import create_album_path, create_track_filename, sanitize_filename
 
 
@@ -62,7 +63,7 @@ def main(url, video):
             download_path = process_playlist(info, downloader, metadata_mgr, parser, coverart_mgr, current_dir)
         else:
             click.echo(f"🎵 Detected single video: {info.get('title', 'Unknown')}")
-            download_path = process_single_video(info, downloader, metadata_mgr, parser, current_dir)
+            download_path = process_single_video(info, downloader, metadata_mgr, parser, coverart_mgr, current_dir)
 
     except Exception as e:
         click.echo(f"❌ Error: {e}", err=True)
@@ -74,64 +75,158 @@ def main(url, video):
 
     click.echo("✅ Download complete!")
 
-    # Offer MusicBrainz metadata correction for single videos only
-    # (playlists already handle this in process_playlist)
-    if download_path and not video and not is_playlist:
-        correct_metadata(download_path, metadata_mgr)
 
-
-def process_single_video(info, downloader, metadata_mgr, parser, output_dir):
+def process_single_video(info, downloader, metadata_mgr, parser, coverart_mgr, output_dir):
     """Process a single video download."""
+    if downloader.video_mode:
+        return process_single_video_as_video(info, downloader, metadata_mgr, parser, output_dir)
+    return process_single_video_as_album(info, downloader, metadata_mgr, parser, coverart_mgr, output_dir)
+
+
+def process_single_video_as_video(info, downloader, metadata_mgr, parser, output_dir):
+    """Download a single video as an mp4 file named after its title."""
     video_title = info.get('title', 'Unknown')
-    upload_date = info.get('upload_date', '')
-
-    # Parse metadata from title
     parsed = parser.parse_video_title(video_title)
-
-    # Prepare suggestions
     suggestions = {
         'artist': parsed.get('artist', info.get('uploader', '')),
         'title': parsed.get('title', video_title),
-        'year': parser.extract_year_from_date(upload_date) or '',
+        'year': parser.extract_year_from_date(info.get('upload_date', '')) or '',
     }
 
-    # Show detected info and confirm
     click.echo("\n📝 Detected metadata:")
     click.echo(f"  Artist: {suggestions['artist']}")
     click.echo(f"  Title: {suggestions['title']}")
     click.echo(f"  Year: {suggestions['year']}")
     click.echo()
 
-    # Prompt for confirmation/correction
-    metadata = metadata_mgr.prompt_single_video_info(suggestions)
+    metadata = metadata_mgr.prompt_single_video_info(suggestions, ask_album=False)
 
-    # Download
     click.echo("\n⬇️  Downloading...")
     downloaded_files = downloader.download(info['id'], info['webpage_url'])
-
     if not downloaded_files:
         click.echo("❌ No files were downloaded", err=True)
         return
 
-    # Tag and rename
-    source_file = downloaded_files[0]
-    file_ext = downloader.file_ext
-    final_filename = f"{sanitize_filename(metadata['title'])}.{file_ext}"
-    final_path = output_dir / final_filename
-
-    # Tag the file (only for FLAC)
-    if not downloader.video_mode:
-        metadata_mgr.tag_flac(source_file, {
-            'artist': metadata['artist'],
-            'title': metadata['title'],
-            'date': metadata['year'],
-        })
-
-    # Move to final location
-    source_file.rename(final_path)
+    final_path = output_dir / f"{sanitize_filename(metadata['title'])}.{downloader.file_ext}"
+    downloaded_files[0].rename(final_path)
     click.echo(f"💾 Saved: {final_path}")
-
     return final_path
+
+
+def find_tracks_in_video(info, metadata_mgr):
+    """Find the tracks of a video that holds a whole album and ask whether to split it.
+
+    Returns:
+        The tracks to split the video into, or an empty list to keep one file
+    """
+    duration = info.get('duration')
+    tracks = tracks_from_chapters(info.get('chapters'), duration)
+    source = "chapters"
+    if not tracks:
+        tracks = tracks_from_description(info.get('description'), duration)
+        source = "description's tracklist"
+    if not tracks:
+        return []
+
+    click.echo(f"\n📑 The video's {source} list {len(tracks)} tracks:")
+    for number, track in enumerate(tracks, 1):
+        length = track.length if track.length is not None else (duration - track.start if duration else None)
+        click.echo(f"  {number:02d}. {track.title} ({format_length(length)})")
+    if metadata_mgr.confirm("Split the video into one file per track?", default=True):
+        return tracks
+    return []
+
+
+def process_single_video_as_album(info, downloader, metadata_mgr, parser, coverart_mgr, output_dir):
+    """Download a single video as an album.
+
+    A video with chapters or a tracklist in its description can be split into one
+    track per chapter. Otherwise it becomes an album of one track. Either way it is
+    saved in an Artist/Year - Album folder with a cover, like a playlist.
+    """
+    video_title = info.get('title', 'Unknown')
+    parsed = parser.parse_video_title(video_title)
+    artist_suggestion = parsed.get('artist', info.get('uploader', ''))
+    title_suggestion = parsed.get('title', video_title)
+    year_suggestion = parser.extract_year_from_date(info.get('upload_date', '')) or ''
+
+    tracks = find_tracks_in_video(info, metadata_mgr)
+
+    if tracks:
+        suggestions = {
+            'artist': artist_suggestion,
+            'album': parsed.get('album') or title_suggestion,
+            'year': year_suggestion,
+        }
+        click.echo("\n📝 Detected album metadata:")
+        click.echo(f"  Artist: {suggestions['artist']}")
+        click.echo(f"  Album: {suggestions['album']}")
+        click.echo(f"  Year: {suggestions['year']}")
+        click.echo()
+        album_metadata = metadata_mgr.prompt_album_info(suggestions)
+        track_titles = [track.title for track in tracks]
+    else:
+        suggestions = {
+            'artist': artist_suggestion,
+            'title': title_suggestion,
+            'album': parsed.get('album') or title_suggestion,
+            'year': year_suggestion,
+        }
+        click.echo("\n📝 Detected metadata:")
+        click.echo(f"  Artist: {suggestions['artist']}")
+        click.echo(f"  Title: {suggestions['title']}")
+        click.echo(f"  Album: {suggestions['album']}")
+        click.echo(f"  Year: {suggestions['year']}")
+        click.echo()
+        album_metadata = metadata_mgr.prompt_single_video_info(suggestions)
+        track_titles = [album_metadata['title']]
+
+    click.echo("\n⬇️  Downloading...")
+    downloaded_files = downloader.download(info['id'], info['webpage_url'])
+    if not downloaded_files:
+        click.echo("❌ No files were downloaded", err=True)
+        return
+
+    track_files = downloaded_files[:1]
+    if tracks:
+        click.echo(f"✂️  Splitting into {len(tracks)} tracks...")
+        track_files = split_audio(downloaded_files[0], tracks, downloader.temp_dir)
+
+    album_dir = create_album_path(
+        output_dir,
+        album_metadata['artist'],
+        album_metadata['year'],
+        album_metadata['album']
+    )
+    click.echo(f"\n📁 Album folder: {album_dir.relative_to(output_dir)}")
+
+    audio_files = []
+    for number, (track_file, track_title) in enumerate(zip(track_files, track_titles), 1):
+        metadata_mgr.tag_flac(track_file, {
+            'artist': album_metadata['artist'],
+            'albumartist': album_metadata['artist'],
+            'album': album_metadata['album'],
+            'title': track_title,
+            'tracknumber': number,
+            'date': album_metadata['year'],
+        })
+        final_path = album_dir / create_track_filename(number, track_title, downloader.file_ext)
+        track_file.rename(final_path)
+        click.echo(f"💾 Saved: {final_path.relative_to(output_dir)}")
+        audio_files.append(final_path)
+
+    click.echo()
+    correction = metadata_mgr.correct_metadata_interactive(album_dir, audio_files)
+
+    click.echo()
+    coverart_mgr.process_album_cover(
+        album_dir,
+        correction.files,
+        release_id=correction.release_id,
+        thumbnail_urls=coverart_mgr.youtube_thumbnail_urls(info)
+    )
+
+    return album_dir
 
 
 def process_playlist(info, downloader, metadata_mgr, parser, coverart_mgr, output_dir):
@@ -198,6 +293,7 @@ def process_playlist(info, downloader, metadata_mgr, parser, coverart_mgr, outpu
         if not downloader.video_mode:
             metadata_mgr.tag_flac(source_file, {
                 'artist': album_metadata['artist'],
+                'albumartist': album_metadata['artist'],
                 'album': album_metadata['album'],
                 'title': track_title,
                 'tracknumber': idx,
@@ -231,11 +327,6 @@ def process_playlist(info, downloader, metadata_mgr, parser, coverart_mgr, outpu
         )
 
     return album_dir
-
-
-def correct_metadata(path, metadata_mgr):
-    """Correct metadata using MusicBrainz search."""
-    metadata_mgr.correct_metadata_interactive(path)
 
 
 if __name__ == '__main__':

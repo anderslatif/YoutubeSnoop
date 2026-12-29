@@ -47,6 +47,8 @@ class MetadataParser:
             r'\s*\[HD\]',
             r'\s*\(Lyric.*?\)',
             r'\s*\[Lyric.*?\]',
+            r'\s*\(Full Album\)',
+            r'\s*\[Full Album\]',
         ]
 
         for suffix in suffixes:
